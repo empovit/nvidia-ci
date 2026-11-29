@@ -714,6 +714,12 @@ class GitHubAlertTests(unittest.TestCase):
             driver_alerts.alert_driver_found('tok', 'owner/repo', '4.18', 'amd64', ['550.90.07'], 'now')
         self.assertEqual(len(api_calls), 1)  # search only
 
+    def test_gh_api_raises_instead_of_returning_none(self):
+        """GitHub API failures must surface to the caller."""
+        with patch.object(driver_alerts, 'urlopen', side_effect=OSError('network unavailable')):
+            with self.assertRaisesRegex(OSError, 'network unavailable'):
+                driver_alerts._gh_api('GET', 'https://api.github.com/example', 'token')
+
     def test_issue_title_format(self):
         self.assertEqual(driver_alerts._issue_title('4.18', 'amd64'), 'Missing precompiled GPU driver: OCP 4.18 (amd64)')
         self.assertEqual(driver_alerts._issue_title('4.22', 'arm64'), 'Missing precompiled GPU driver: OCP 4.22 (arm64)')
