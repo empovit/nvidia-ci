@@ -38,6 +38,10 @@ on:
         description: 'Comma-separated list of newly detected GPU operator channels'
         value: ${{ jobs.create-test-commands.outputs.new_gpu_channels }}
 
+permissions:
+  contents: read
+  issues: write
+
 jobs:
   create-test-commands:
     runs-on: ubuntu-latest
@@ -101,3 +105,9 @@ jobs:
             ${{ inputs.version-file }}
             ${{ inputs.tests-file }}
           retention-days: 1
+      - name: Notify on failure
+        if: failure()
+        uses: ./.github/actions/notify-failure
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          help-file: .github/workflows/update-versions-help.md
