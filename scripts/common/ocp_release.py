@@ -121,13 +121,16 @@ def dtk_labels(image, architecture, auth_file):
 
 
 def release_stream_urls(architecture, ocp_version=None):
-    """Return the OCP release stream API URLs for a given architecture.
+    """Return OCP release stream API URLs for an architecture.
 
-    When *ocp_version* is supplied (e.g. '4.22' or '5.0'), the major part
-    determines the stream name ('4-stable' or '5-stable').  Without it the
-    function defaults to the '4-stable' stream for backward compatibility.
+    When *ocp_version* is supplied, only that major stream is returned.
+    When it is omitted, both the 4-stable and 5-stable streams are returned,
+    which is useful for discovery across supported OCP majors.
     """
-    major = ocp_version.split('.')[0] if ocp_version else '4'
-    stream = f'{major}-stable' if architecture == 'amd64' else f'{major}-stable-{architecture}'
-    return [f'https://{architecture}.ocp.releases.ci.openshift.org/api/v1/releasestream/{stream}/tags',
-            f'https://multi.ocp.releases.ci.openshift.org/api/v1/releasestream/{major}-stable-multi/tags']
+    majors = ('4', '5') if ocp_version is None else (ocp_version.split('.')[0],)
+    urls = []
+    for major in majors:
+        stream = f'{major}-stable' if architecture == 'amd64' else f'{major}-stable-{architecture}'
+        urls.append(f'https://{architecture}.ocp.releases.ci.openshift.org/api/v1/releasestream/{stream}/tags')
+        urls.append(f'https://multi.ocp.releases.ci.openshift.org/api/v1/releasestream/{major}-stable-multi/tags')
+    return urls

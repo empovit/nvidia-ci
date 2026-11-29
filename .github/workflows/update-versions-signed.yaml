@@ -37,7 +37,6 @@ jobs:
 
   create-test-commands:
     needs: [detect-versions, check-driver-images]
-    if: always() && needs.detect-versions.result == 'success'
     uses: ./.github/workflows/create-test-commands.reusable.yaml
     with:
       branch: ${{ inputs.branch || 'main' }}

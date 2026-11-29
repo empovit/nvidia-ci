@@ -18,6 +18,7 @@ GLOBALS = d.main.__globals__
 # PYTHONPATH must include scripts/common and scripts/gpu (set by the test runner).
 import ocp_release
 import gpu_drivers
+import driver_alerts
 
 # Test constants.
 KERNEL = '5.14.0-427.13.1.el9_4.x86_64'
@@ -308,17 +309,20 @@ class DiscoveryIntegrationTests(unittest.TestCase):
                 env.update(extra_env)
 
             raw_tags = tags if tags is not None else SAMPLE_TAGS
-            mocks = dict(
+            discover_mocks = dict(
                 latest_accepted_release=lambda *args: latest_release,
-                release_info=release_info_mock or (lambda *args: RELEASE_INFO),
-                dtk_labels=lambda *args: dtk_result or DTK_INFO,
-                find_gpu_drivers=find_drivers_mock or _mock_find(raw_tags),
                 alert_missing_driver=lambda *args: None,
                 alert_driver_found=lambda *args: None,
             )
+            release_info_target = release_info_mock or (lambda *args: RELEASE_INFO)
+            dtk_target = dtk_result or DTK_INFO
+            find_drivers_target = find_drivers_mock or _mock_find(raw_tags)
 
-            with patch('sys.argv', argv), patch.dict(os.environ, env), patch.dict(GLOBALS, **mocks):
-                exit_code = d.main()
+            with patch('sys.argv', argv), patch.dict(os.environ, env), patch.dict(GLOBALS, **discover_mocks):
+                with patch.object(gpu_drivers, 'release_info', release_info_target), \
+                     patch.object(gpu_drivers, 'dtk_labels', lambda *args: dtk_target), \
+                     patch.object(gpu_drivers, 'find_gpu_drivers', find_drivers_target):
+                    exit_code = d.main()
 
             # Collect all outputs before temp dir cleanup.
             def read_json(path):
@@ -544,12 +548,11 @@ class FindGpuDriversTests(unittest.TestCase):
         self.assertEqual(total, 0)
         self.assertEqual(drivers, [])
 
-    def test_find_gpu_drivers_handles_missing_tags_key(self):
+    def test_find_gpu_drivers_rejects_missing_tags_key(self):
         with patch.object(gpu_drivers, 'command',
                           return_value=json.dumps({'Repository': 'x'})):
-            total, drivers = gpu_drivers.find_gpu_drivers('nvidia/gpu-driver-rhel9', '/path/to/auth')
-        self.assertEqual(total, 0)
-        self.assertEqual(drivers, [])
+            with self.assertRaisesRegex(ValueError, 'invalid registry tag response'):
+                gpu_drivers.find_gpu_drivers('nvidia/gpu-driver-rhel9', '/path/to/auth')
 
     def test_find_gpu_drivers_returns_filtered_sorted(self):
         skopeo_output = json.dumps({'Tags': SAMPLE_TAGS})
@@ -638,13 +641,13 @@ class GitHubAlertTests(unittest.TestCase):
 
     def test_alert_missing_driver_skipped_without_token(self):
         """No token → silent skip, no API calls."""
-        with patch.object(gpu_drivers, '_gh_api', side_effect=lambda *a: self.fail('should not call API')):
-            gpu_drivers.alert_missing_driver('', 'owner/repo', '4.18', 'amd64', KERNEL, 'nvidia/gpu-driver-rhel9', 'now')
+        with patch.object(driver_alerts, '_gh_api', side_effect=lambda *a: self.fail('should not call API')):
+            driver_alerts.alert_missing_driver('', 'owner/repo', '4.18', 'amd64', KERNEL, 'nvidia/gpu-driver-rhel9', 'now')
 
     def test_alert_driver_found_skipped_without_token(self):
         """No token → silent skip."""
-        with patch.object(gpu_drivers, '_gh_api', side_effect=lambda *a: self.fail('should not call API')):
-            gpu_drivers.alert_driver_found('', 'owner/repo', '4.18', 'amd64', ['550.90.07'], 'now')
+        with patch.object(driver_alerts, '_gh_api', side_effect=lambda *a: self.fail('should not call API')):
+            driver_alerts.alert_driver_found('', 'owner/repo', '4.18', 'amd64', ['550.90.07'], 'now')
 
     def test_alert_missing_driver_creates_new_issue(self):
         """When no existing issue, creates one with correct title and label."""
@@ -654,8 +657,8 @@ class GitHubAlertTests(unittest.TestCase):
             if method == 'GET':
                 return {'items': []}
             return {'number': 42}
-        with patch.object(gpu_drivers, '_gh_api', side_effect=mock_api):
-            gpu_drivers.alert_missing_driver('tok', 'owner/repo', '4.18', 'amd64', KERNEL, 'nvidia/gpu-driver-rhel9', 'now')
+        with patch.object(driver_alerts, '_gh_api', side_effect=mock_api):
+            driver_alerts.alert_missing_driver('tok', 'owner/repo', '4.18', 'amd64', KERNEL, 'nvidia/gpu-driver-rhel9', 'now')
         self.assertEqual(len(api_calls), 2)
         self.assertEqual(api_calls[0][0], 'GET')  # search
         self.assertEqual(api_calls[1][0], 'POST')  # create
@@ -673,8 +676,8 @@ class GitHubAlertTests(unittest.TestCase):
             if method == 'GET':
                 return {'items': [existing]}
             return {}
-        with patch.object(gpu_drivers, '_gh_api', side_effect=mock_api):
-            gpu_drivers.alert_missing_driver('tok', 'owner/repo', '4.18', 'amd64', KERNEL, 'nvidia/gpu-driver-rhel9', 'now')
+        with patch.object(driver_alerts, '_gh_api', side_effect=mock_api):
+            driver_alerts.alert_missing_driver('tok', 'owner/repo', '4.18', 'amd64', KERNEL, 'nvidia/gpu-driver-rhel9', 'now')
         self.assertEqual(len(api_calls), 2)
         self.assertEqual(api_calls[1][0], 'POST')
         self.assertEqual(api_calls[1][1], existing['comments_url'])
@@ -693,8 +696,8 @@ class GitHubAlertTests(unittest.TestCase):
             if method == 'GET':
                 return {'items': [existing]}
             return {}
-        with patch.object(gpu_drivers, '_gh_api', side_effect=mock_api):
-            gpu_drivers.alert_driver_found('tok', 'owner/repo', '4.18', 'amd64', ['550.90.07'], 'now')
+        with patch.object(driver_alerts, '_gh_api', side_effect=mock_api):
+            driver_alerts.alert_driver_found('tok', 'owner/repo', '4.18', 'amd64', ['550.90.07'], 'now')
         self.assertEqual(len(api_calls), 3)
         self.assertEqual(api_calls[1][0], 'POST')  # comment
         self.assertIn('Resolved', api_calls[1][2]['body'])
@@ -707,13 +710,13 @@ class GitHubAlertTests(unittest.TestCase):
         def mock_api(method, url, token, body=None):
             api_calls.append((method, url))
             return {'items': []}
-        with patch.object(gpu_drivers, '_gh_api', side_effect=mock_api):
-            gpu_drivers.alert_driver_found('tok', 'owner/repo', '4.18', 'amd64', ['550.90.07'], 'now')
+        with patch.object(driver_alerts, '_gh_api', side_effect=mock_api):
+            driver_alerts.alert_driver_found('tok', 'owner/repo', '4.18', 'amd64', ['550.90.07'], 'now')
         self.assertEqual(len(api_calls), 1)  # search only
 
     def test_issue_title_format(self):
-        self.assertEqual(gpu_drivers._issue_title('4.18', 'amd64'), 'Missing precompiled GPU driver: OCP 4.18 (amd64)')
-        self.assertEqual(gpu_drivers._issue_title('4.22', 'arm64'), 'Missing precompiled GPU driver: OCP 4.22 (arm64)')
+        self.assertEqual(driver_alerts._issue_title('4.18', 'amd64'), 'Missing precompiled GPU driver: OCP 4.18 (amd64)')
+        self.assertEqual(driver_alerts._issue_title('4.22', 'arm64'), 'Missing precompiled GPU driver: OCP 4.22 (arm64)')
 
 
 if __name__ == '__main__':

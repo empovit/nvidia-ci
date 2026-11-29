@@ -18,6 +18,15 @@ on:
         required: false
         default: ''
         type: string
+    secrets:
+      registry_username:
+        required: true
+      registry_password:
+        required: true
+
+permissions:
+  contents: read
+  issues: write
 
 jobs:
   check-driver-images:
@@ -33,6 +42,16 @@ jobs:
           python-version: 3.13
       - name: Install dependencies
         run: pip install -r .github/scripts/gpu_operator_versions/requirements.txt
+      - name: Install skopeo
+        run: sudo apt-get update && sudo apt-get install -y skopeo
+      - name: Login to Red Hat registry
+        uses: docker/login-action@v4
+        env:
+          DOCKER_CONFIG: ${{ runner.temp }}
+        with:
+          registry: registry.redhat.io
+          username: ${{ secrets.registry_username }}
+          password: ${{ secrets.registry_password }}
       - name: Download version state
         uses: actions/download-artifact@v4
         with:
@@ -42,7 +61,7 @@ jobs:
         env:
           VERSION_STATE_PATH: version_state.json
           GPU_PREFLIGHT_ARCHITECTURE: ${{ inputs.architecture }}
-          REGISTRY_AUTH_FILE: ${{ runner.temp }}/auth.json
+          REGISTRY_AUTH_FILE: ${{ runner.temp }}/config.json
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GPU_PREFLIGHT_GITHUB_REPO: ${{ inputs.github-repo || github.repository }}
       - name: Upload filtered version state
@@ -52,3 +71,9 @@ jobs:
           path: version_state.json
           overwrite: true
           retention-days: 1
+      - name: Notify on failure
+        if: failure()
+        uses: ./.github/actions/notify-failure
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          help-file: .github/workflows/update-versions-help.md

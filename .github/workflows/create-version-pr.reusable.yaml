@@ -90,6 +90,7 @@ jobs:
           help-file: .github/workflows/update-versions-help.md
 
   create-channel-issues:
+    needs: create-pr
     if: inputs.new-gpu-channels != ''
     runs-on: ubuntu-latest
     concurrency:

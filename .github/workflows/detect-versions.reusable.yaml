@@ -26,6 +26,10 @@ on:
         default: true
         type: boolean
 
+permissions:
+  contents: read
+  issues: write
+
 jobs:
   detect-versions:
     runs-on: ubuntu-latest
@@ -54,3 +58,9 @@ jobs:
           name: version-state
           path: version_state.json
           retention-days: 1
+      - name: Notify on failure
+        if: failure()
+        uses: ./.github/actions/notify-failure
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          help-file: .github/workflows/update-versions-help.md

@@ -1,48 +1,25 @@
-"""Tagged driver metadata, digest helpers and CLI adapters for discovery."""
+"""NNO-specific signed image metadata and discovery helpers."""
 
 import json
 import os
 from pathlib import Path
 import re
-import subprocess
-import tempfile
 
-version_re = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9][A-Za-z0-9._-]*)?$")
-architecture_re = re.compile(r"^(?:amd64|arm64|ppc64le|s390x)$")
-digest_re = re.compile(r"^sha256:[a-f0-9]{64}$")
-installer_suffix_re = re.compile(r"-(?:x86_64|aarch64|amd64|arm64|ppc64le|s390x|multi)$")
-
-
-def strip_installer_suffix(version):
-    return installer_suffix_re.sub("", version)
-
-
-def error_message(error):
-    message = re.sub(r"(?i)\b(?:Basic|Bearer)\s+\S+", "[redacted authorization]", str(error))
-    message = re.sub(r"(https?://)[^/\s@]+@", r"\1[redacted]@", message)
-    return re.sub(r"(https?://[^\s?]+)\?\S+", r"\1?[redacted]", message)
-
-
-def command(arguments, cwd=None, env=None):
-    result = subprocess.run(arguments, cwd=cwd, env=env, capture_output=True, text=True, timeout=120)
-    if result.returncode:
-        raise ValueError(f"{' '.join(arguments[:3])} exited {result.returncode}: {error_message(result.stderr)}")
-    return result.stdout
-
-
-def digest(value):
-    if not isinstance(value, str) or not digest_re.fullmatch(value):
-        raise ValueError(f"invalid image digest: {value!r}")
-    return value
-
-
-def release_stream_urls(architecture):
-    urls = []
-    for major in ('4', '5'):
-        stream = f'{major}-stable' if architecture == 'amd64' else f'{major}-stable-{architecture}'
-        urls.append(f'https://{architecture}.ocp.releases.ci.openshift.org/api/v1/releasestream/{stream}/tags')
-        urls.append(f'https://multi.ocp.releases.ci.openshift.org/api/v1/releasestream/{major}-stable-multi/tags')
-    return urls
+from ocp_release import (
+    architecture_re,
+    command,
+    config_digest,
+    digest,
+    digest_re,
+    error_message,
+    image_info,
+    release_info,
+    release_stream_urls,
+    rpm_info,
+    strip_installer_suffix,
+    toolkit_info,
+    version_re,
+)
 
 image_re = re.compile(
     r"^registry\.stage\.redhat\.io/nvidia/"
@@ -64,7 +41,8 @@ def metadata(image):
     if not tag:
         raise ValueError(f"unsupported staging driver tag: {image}")
     return dict(image=image, repository=image.rsplit(':', 1)[0], kernel=tag['kernel'],
-                os_tag=tag['os_tag'], architecture=tag['architecture'], rhel_major=match['image'].removeprefix('doca-driver-rhel'))
+                os_tag=tag['os_tag'], architecture=tag['architecture'],
+                rhel_major=match['image'].removeprefix('doca-driver-rhel'))
 
 
 def nno_channel(image):
@@ -121,72 +99,6 @@ def nno_version_matches(channel, version):
     return (isinstance(channel, str) and re.fullmatch(r'v[0-9]+\.[0-9]+', channel) is not None
             and isinstance(version, str)
             and re.fullmatch(re.escape(channel[1:]) + r'\.[0-9]+(?:-[A-Za-z0-9][A-Za-z0-9.-]*)?(?:\+[A-Za-z0-9.-]+)?', version) is not None)
-
-
-# The following functions are defined locally rather than imported from
-# ocp_release because existing tests patch signed_images.command.  These
-# definitions resolve 'command' and 'digest' in this module's namespace,
-# keeping the established test interface intact.
-
-def image_info(image, architecture, auth_file):
-    info = json.loads(command(['oc', 'image', 'info', image, '-o', 'json',
-                               '--filter-by-os=linux/' + architecture, '--registry-config=' + str(auth_file)]))
-    if info['config']['architecture'] != architecture or info['config']['os'] != 'linux':
-        raise ValueError(f"registry platform disagrees with requested architecture: {image}")
-    return dict(manifest_digest=digest(info['digest']),
-                index_digest=digest(info['listDigest']) if info.get('listDigest') else None,
-                created_at=info['config']['created'])
-
-
-def config_digest(image, auth_file):
-    manifest = json.loads(command(['skopeo', 'inspect', '--raw', '--authfile', str(auth_file), 'docker://' + image]))
-    return digest(manifest['config']['digest'])
-
-
-def release_info(image, architecture, auth_file):
-    info = json.loads(command(['oc', 'adm', 'release', 'info', image, '-o', 'json',
-                              '--filter-by-os=linux/' + architecture, '--registry-config=' + str(auth_file)]))
-    if info['config']['architecture'] != architecture or info['config']['os'] != 'linux':
-        raise ValueError(f'release platform disagrees with requested architecture: {image}')
-    manifest = digest(info['digest'])
-    repository = re.sub(r'(?::[^/:@]+|@sha256:[a-f0-9]{64})$', '', image)
-    toolkit = next((tag['from']['name'] for tag in info['references']['spec']['tags'] if tag['name'] == 'driver-toolkit'), None)
-    if not toolkit:
-        raise ValueError(f'release has no default driver-toolkit: {image}')
-    digest(toolkit.rsplit('@', 1)[-1])
-    return dict(version=info['metadata']['version'], payload=repository + '@' + manifest, toolkit=toolkit,
-                manifest_digest=manifest, index_digest=digest(info['listDigest']) if info.get('listDigest') else None,
-                os_images={tag['name']: tag['from']['name'] for tag in info['references']['spec']['tags']
-                           if re.fullmatch(r'rhel-coreos(?:-[0-9]+)?', tag['name'])})
-
-
-def rpm_info(image, component, architecture, auth_file):
-    # 4.19+ OS images carry a small metadata layer with the complete RPM list.
-    # Name the component explicitly: the default machine-os can be another RHEL family.
-    with tempfile.TemporaryDirectory(prefix='nno-rpmdb-') as directory:
-        packages = json.loads(command(['oc', 'adm', 'release', 'info', image, '--rpmdb', '-o', 'json',
-                                       '--rpmdb-image=' + component, '--rpmdb-cache=' + directory,
-                                       '--filter-by-os=linux/' + architecture, '--registry-config=' + str(auth_file)]))
-    rhel = re.fullmatch(r'([0-9]+\.[0-9]+)-[A-Za-z0-9._+]+', packages['redhat-release'])
-    suffix = {'amd64': 'x86_64', 'arm64': 'aarch64'}.get(architecture, architecture)
-    kernels = {packages[name] + '.' + suffix + flavor for name, flavor in
-               [('kernel-core', ''), ('kernel-64k-core', '_64k')] if name in packages}
-    if not rhel or not kernels or any(not re.fullmatch(
-            r'[0-9]+\.[0-9]+\.[0-9]+-[A-Za-z0-9._+]+\.(?:x86_64|aarch64(?:_64k)?|ppc64le|s390x)', kernel)
-            for kernel in kernels):
-        raise ValueError(f'incomplete OS RPM metadata: {image} ({component})')
-    return dict(rhel_version=rhel[1], kernels=kernels)
-
-
-def toolkit_info(image, architecture, auth_file):
-    # regctl streams layers newest-first and stops at the file, including squashed images.
-    with tempfile.TemporaryDirectory(prefix='nno-regctl-') as directory:
-        root = Path(directory)
-        (root / 'config.json').symlink_to(Path(auth_file).resolve())
-        (root / 'regctl.json').write_text('{}')
-        return json.loads(command(['regctl', 'image', 'get-file', '--platform', 'linux/' + architecture,
-                                   image, '/etc/driver-toolkit-release.json'],
-                                  env={**os.environ, 'DOCKER_CONFIG': directory, 'REGCTL_CONFIG': str(root / 'regctl.json')}))
 
 
 def identity(image):

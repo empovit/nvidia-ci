@@ -18,22 +18,9 @@ from pathlib import Path
 import sys
 from urllib.request import Request, urlopen
 
-from ocp_release import (
-    dtk_labels,
-    error_message,
-    release_info,
-    release_stream_urls,
-    strip_installer_suffix,
-)
-from gpu_drivers import (
-    PRODUCTION_REGISTRY,
-    alert_driver_found,
-    alert_missing_driver,
-    find_gpu_drivers,
-    gpu_driver_repo_for_rhel,
-    rhel_major_from_kernel,
-    rhel_major_from_version,
-)
+from ocp_release import error_message, release_stream_urls, strip_installer_suffix
+from gpu_drivers import PRODUCTION_REGISTRY, check_driver_availability
+from driver_alerts import alert_driver_found, alert_missing_driver
 
 
 def get_json(url, headers=None):
@@ -122,31 +109,15 @@ def main():
             print(f'GPU preflight: found OCP {release["version"]} payload')
             result['release_version'] = release['version']
 
-            info = release_info(release['payload'], args.architecture, args.registry_auth_file)
-            dtk = dtk_labels(info['toolkit'], args.architecture, args.registry_auth_file)
-
-            kernel_version = dtk.get('KERNEL_VERSION')
-            if not kernel_version:
-                raise ValueError('DTK metadata missing KERNEL_VERSION')
-
-            rhel_version = str(dtk.get('RHEL_VERSION', ''))
+            availability = check_driver_availability(
+                release['payload'], args.architecture, args.registry_auth_file)
+            kernel_version = availability['kernel_version']
+            rhel_version = availability['rhel_version']
+            gpu_repo = availability['gpu_repo']
+            driver_versions = availability['driver_versions']
             result['kernel_version'] = kernel_version
             print(f'GPU preflight: DTK kernel={kernel_version} RHEL={rhel_version}')
-
-            rhel_major = rhel_major_from_version(rhel_version) or rhel_major_from_kernel(kernel_version)
-            if not rhel_major:
-                raise ValueError(f'cannot determine RHEL major version from DTK or kernel {kernel_version}')
-
-            gpu_repo = gpu_driver_repo_for_rhel(rhel_major)
-
             print(f'GPU preflight: checking driver tags from {PRODUCTION_REGISTRY}/{gpu_repo}')
-            total, drivers = find_gpu_drivers(
-                gpu_repo, args.registry_auth_file,
-                accept=lambda e: e['kernel'] == kernel_version and e['arch'] == args.architecture)
-            print(f'GPU preflight: {total} total tags, {len(drivers)} matched')
-            for drv in drivers:
-                print(f'GPU preflight: found driver: {drv["driver_version"]} (tag: {drv["tag"]})')
-            driver_versions = [entry['driver_version'] for entry in drivers]
 
             if not driver_versions:
                 result.update(outcome='no_work', reason='no_matching_driver_tags')

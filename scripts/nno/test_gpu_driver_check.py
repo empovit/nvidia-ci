@@ -56,18 +56,17 @@ class TestCheckGpuDriver(unittest.TestCase):
         self.assertFalse(result['available'])
         self.assertEqual(result['driver_versions'], [])
 
-    def test_returns_none_when_skopeo_missing(self):
-        """FileNotFoundError (no skopeo) → available=None (skipped)."""
+    def test_raises_when_skopeo_missing(self):
+        """A missing skopeo executable is an error, not an empty result."""
         with patch.object(gpu_drivers, 'find_gpu_drivers', side_effect=FileNotFoundError('skopeo')):
-            result = d.check_gpu_driver(KERNEL, '9', 'amd64', '/auth')
-        self.assertIsNone(result['available'])
+            with self.assertRaises(FileNotFoundError):
+                d.check_gpu_driver(KERNEL, '9', 'amd64', '/auth')
 
-    def test_returns_unavailable_on_registry_error(self):
-        """Registry/network error → available=False with error."""
+    def test_raises_on_registry_error(self):
+        """Registry and network errors must propagate to the caller."""
         with patch.object(gpu_drivers, 'find_gpu_drivers', side_effect=ValueError('registry error')):
-            result = d.check_gpu_driver(KERNEL, '9', 'amd64', '/auth')
-        self.assertFalse(result['available'])
-        self.assertIn('registry error', result.get('error', ''))
+            with self.assertRaisesRegex(ValueError, 'registry error'):
+                d.check_gpu_driver(KERNEL, '9', 'amd64', '/auth')
 
     def test_uses_correct_rhel_repo(self):
         """RHEL major determines the registry repository."""
@@ -109,7 +108,7 @@ class TestNnoDiscoveryWithGpuCheck(unittest.TestCase):
                 releases=lambda *a: [RELEASE],
                 release_for=lambda *a: RELEASE,
                 image_info=lambda *a: IMAGE_RECORD,
-                check_gpu_driver=lambda *a: gpu_check_result,
+                check_gpu_driver=gpu_check_result if callable(gpu_check_result) else (lambda *a: gpu_check_result),
             )
             with patch('sys.argv', argv), patch.dict(GLOBALS, **mocks):
                 exit_code = d.main()
@@ -148,13 +147,14 @@ class TestNnoDiscoveryWithGpuCheck(unittest.TestCase):
         self.assertFalse(run.has_ofed)
         self.assertFalse(run.has_request)
 
-    def test_gpu_check_skipped_proceeds_as_selected(self):
-        """GPU check returns None (skipped) → still selected."""
-        gpu_skipped = dict(gpu_repo='nvidia/gpu-driver-rhel9',
-                           driver_versions=[], available=None)
-        run = self._run_discovery(gpu_skipped, 'selected')
-        self.assertEqual(run.result['outcome'], 'selected')
-        self.assertIsNone(run.result['gpu_driver_available'])
+    def test_gpu_check_error_fails_discovery(self):
+        """A GPU check error must fail discovery instead of selecting the image."""
+        def fail(*args):
+            raise ValueError('registry error')
+        run = self._run_discovery(fail, 'failed')
+        self.assertEqual(run.exit_code, 1)
+        self.assertEqual(run.result['outcome'], 'failed')
+        self.assertIn('registry error', run.result['error'])
         self.assertFalse(run.has_skip)
 
     def test_gpu_info_added_to_result_json(self):

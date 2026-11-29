@@ -15,15 +15,8 @@ from datetime import datetime, timezone
 from common.utils import logger
 
 # PYTHONPATH must include scripts/common and scripts/gpu (set by the workflow step).
-from ocp_release import dtk_labels, release_info
-from gpu_drivers import (
-    alert_driver_found,
-    alert_missing_driver,
-    find_gpu_drivers,
-    gpu_driver_repo_for_rhel,
-    rhel_major_from_kernel,
-    rhel_major_from_version,
-)
+from gpu_drivers import check_driver_availability
+from driver_alerts import alert_driver_found, alert_missing_driver
 
 
 def load_config():
@@ -43,44 +36,18 @@ def load_config():
 def check_ocp_version(ocp_minor, ocp_patch, architecture, auth_file):
     """Check driver image availability for a single OCP version.
 
-    Returns a dict with availability info, or an error entry on failure.
+    Errors are deliberately not converted into an "unavailable" result. A
+    failed registry or release lookup must fail the workflow rather than
+    silently filtering a valid version.
     """
-    try:
-        suffix = {'amd64': 'x86_64', 'arm64': 'aarch64'}.get(architecture, architecture)
-        payload = f'quay.io/openshift-release-dev/ocp-release:{ocp_patch}-{suffix}'
-
-        info = release_info(payload, architecture, auth_file)
-        dtk = dtk_labels(info['toolkit'], architecture, auth_file)
-
-        kernel_version = dtk.get('KERNEL_VERSION')
-        if not kernel_version:
-            raise ValueError(f'DTK metadata missing KERNEL_VERSION for OCP {ocp_minor}')
-
-        rhel_version = str(dtk.get('RHEL_VERSION', ''))
-        rhel_major = rhel_major_from_version(rhel_version) or rhel_major_from_kernel(kernel_version)
-        if not rhel_major:
-            raise ValueError(
-                f'cannot determine RHEL major version from DTK or kernel {kernel_version}')
-
-        gpu_repo = gpu_driver_repo_for_rhel(rhel_major)
-        _, matched = find_gpu_drivers(
-            gpu_repo, auth_file,
-            accept=lambda e: e['kernel'] == kernel_version and e['arch'] == architecture)
-        driver_versions = [d['driver_version'] for d in matched]
-
-        return dict(
-            ocp_minor=ocp_minor,
-            ocp_patch=ocp_patch,
-            kernel_version=kernel_version,
-            rhel_version=rhel_version,
-            gpu_repo=gpu_repo,
-            driver_versions=driver_versions,
-            available=len(driver_versions) > 0,
-        )
-    except Exception as error:
-        logger.warning(f'Driver check failed for OCP {ocp_minor}: {error}')
-        return dict(ocp_minor=ocp_minor, ocp_patch=ocp_patch, available=False,
-                    error=str(error))
+    suffix = {'amd64': 'x86_64', 'arm64': 'aarch64'}.get(architecture, architecture)
+    payload = f'quay.io/openshift-release-dev/ocp-release:{ocp_patch}-{suffix}'
+    availability = check_driver_availability(payload, architecture, auth_file)
+    return dict(
+        ocp_minor=ocp_minor,
+        ocp_patch=ocp_patch,
+        **availability,
+    )
 
 
 def check_versions_and_alert(changed_ocp, architecture, auth_file,

@@ -1,17 +1,9 @@
-"""GPU precompiled driver registry helpers and GitHub issue alerting.
-
-Provides functions for querying precompiled GPU driver image tags from
-registry.redhat.io, filtering by kernel version and architecture, and
-managing GitHub issues for missing driver availability.
-"""
+"""GPU precompiled driver registry and availability helpers."""
 
 import json
 import re
-import sys
-from urllib.parse import urlencode
-from urllib.request import Request, urlopen
 
-from ocp_release import command
+from ocp_release import command, dtk_labels, release_info
 
 PRODUCTION_REGISTRY = 'registry.redhat.io'
 GPU_DRIVER_NAMESPACE = 'nvidia'
@@ -90,7 +82,9 @@ def find_gpu_drivers(repo, auth_file, *, accept=None):
                       'docker://' + PRODUCTION_REGISTRY + '/' + repo,
                       '--authfile', str(auth_file)])
     data = json.loads(output)
-    tags = data.get('Tags', [])
+    tags = data.get('Tags')
+    if not isinstance(tags, list) or not all(isinstance(tag, str) for tag in tags):
+        raise ValueError(f'invalid registry tag response from {repo}')
     total = len(tags)
 
     best = {}
@@ -116,81 +110,37 @@ def find_gpu_drivers(repo, auth_file, *, accept=None):
     return total, sorted(best.values(), key=lambda e: e['driver_version'])
 
 
-# ---------------------------------------------------------------------------
-# GitHub issue alerting — optional, skipped when no token is available.
-# ---------------------------------------------------------------------------
+def check_driver_availability(payload, architecture, auth_file):
+    """Check precompiled GPU driver availability for an OCP payload.
 
-ALERT_LABEL = 'missing-precompiled-driver'
+    This is the shared high-level lookup used by the GPU Operator and NNO
+    workflows.  It intentionally does not catch errors: callers decide whether
+    an exception is a workflow failure.
+    """
+    info = release_info(payload, architecture, auth_file)
+    dtk = dtk_labels(info['toolkit'], architecture, auth_file)
 
+    kernel_version = dtk.get('KERNEL_VERSION')
+    if not kernel_version:
+        raise ValueError(f'DTK metadata missing KERNEL_VERSION for {payload}')
 
-def _gh_api(method, url, token, body=None):
-    """Make a GitHub API request; return parsed JSON or None on error."""
-    data = json.dumps(body).encode() if body else None
-    request = Request(url, data=data, method=method, headers={
-        'Authorization': f'token {token}',
-        'Accept': 'application/vnd.github+json',
-        'Content-Type': 'application/json',
-    })
-    try:
-        with urlopen(request, timeout=30) as response:
-            return json.load(response)
-    except (OSError, ValueError) as error:
-        print(f'GPU driver alert: GitHub API {method} {url} failed: {error}', file=sys.stderr)
-        return None
+    rhel_version = str(dtk.get('RHEL_VERSION', ''))
+    rhel_major = rhel_major_from_version(rhel_version) or rhel_major_from_kernel(kernel_version)
+    if not rhel_major:
+        raise ValueError(
+            f'cannot determine RHEL major version from DTK or kernel {kernel_version}')
 
+    gpu_repo = gpu_driver_repo_for_rhel(rhel_major)
+    _, matched = find_gpu_drivers(
+        gpu_repo, auth_file,
+        accept=lambda entry: entry['kernel'] == kernel_version and entry['arch'] == architecture)
+    driver_versions = [entry['driver_version'] for entry in matched]
 
-def _issue_title(ocp_version, architecture):
-    return f'Missing precompiled GPU driver: OCP {ocp_version} ({architecture})'
-
-
-def _find_open_issue(token, github_repo, ocp_version, architecture):
-    """Search for an open issue with the alert label matching this OCP version."""
-    title = _issue_title(ocp_version, architecture)
-    query = f'repo:{github_repo} is:issue is:open label:{ALERT_LABEL} "{title}" in:title'
-    url = 'https://api.github.com/search/issues?' + urlencode({'q': query, 'per_page': '5'})
-    result = _gh_api('GET', url, token)
-    if result and result.get('items'):
-        return result['items'][0]
-    return None
-
-
-def alert_missing_driver(token, github_repo, ocp_version, architecture, kernel_version, gpu_repo, timestamp):
-    """Create or update a GitHub issue for a missing precompiled driver."""
-    if not token:
-        return
-    existing = _find_open_issue(token, github_repo, ocp_version, architecture)
-    if existing:
-        comment = (f'### Pre-flight check update\n\n'
-                   f'- **Timestamp:** {timestamp}\n'
-                   f'- **Kernel:** `{kernel_version}`\n'
-                   f'- **Registry:** `{PRODUCTION_REGISTRY}/{gpu_repo}`\n'
-                   f'- **Status:** Still no matching driver tags found.\n')
-        _gh_api('POST', existing['comments_url'], token, {'body': comment})
-        print(f'GPU driver alert: updated existing GitHub issue #{existing["number"]}')
-    else:
-        title = _issue_title(ocp_version, architecture)
-        body = (f'The GPU precompiled driver pre-flight check found no matching driver images.\n\n'
-                f'- **OCP version:** {ocp_version}\n'
-                f'- **Architecture:** {architecture}\n'
-                f'- **Kernel:** `{kernel_version}`\n'
-                f'- **Registry:** `{PRODUCTION_REGISTRY}/{gpu_repo}`\n'
-                f'- **Checked at:** {timestamp}\n\n'
-                f'This issue will be automatically closed when matching driver tags become available.\n')
-        issue = _gh_api('POST', f'https://api.github.com/repos/{github_repo}/issues', token,
-                         {'title': title, 'body': body, 'labels': [ALERT_LABEL]})
-        if issue:
-            print(f'GPU driver alert: created GitHub issue #{issue["number"]}')
-
-
-def alert_driver_found(token, github_repo, ocp_version, architecture, driver_versions, timestamp):
-    """Close any open missing-driver issue now that tags are available."""
-    if not token:
-        return
-    existing = _find_open_issue(token, github_repo, ocp_version, architecture)
-    if existing:
-        comment = (f'### Resolved\n\n'
-                   f'Pre-flight check found matching driver versions: {", ".join(driver_versions)}\n'
-                   f'- **Timestamp:** {timestamp}\n')
-        _gh_api('POST', existing['comments_url'], token, {'body': comment})
-        _gh_api('PATCH', existing['url'], token, {'state': 'closed'})
-        print(f'GPU driver alert: closed GitHub issue #{existing["number"]}')
+    return dict(
+        release_version=info['version'],
+        kernel_version=kernel_version,
+        rhel_version=rhel_version,
+        gpu_repo=gpu_repo,
+        driver_versions=driver_versions,
+        available=bool(driver_versions),
+    )

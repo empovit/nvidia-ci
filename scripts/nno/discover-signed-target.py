@@ -375,24 +375,27 @@ def _get_gpu_drivers():
 def check_gpu_driver(kernel_version, rhel_major, architecture, auth_file):
     """Check whether precompiled GPU driver images exist for the selected kernel.
 
-    Returns a dict with availability info (driver_versions, gpu_repo, available).
     Uses the same kernel version already determined by the OFED/DOCA discovery.
-    On tool failures (e.g. skopeo not installed), returns available=None (skipped).
+    Tool and registry failures are raised to the caller; they must not be
+    represented as an empty driver result.
     """
     _gpu = _get_gpu_drivers()
     gpu_repo = _gpu.gpu_driver_repo_for_rhel(rhel_major)
-    try:
-        _, drivers = _gpu.find_gpu_drivers(
-            gpu_repo, str(auth_file),
-            accept=lambda e: e['kernel'] == kernel_version and e['arch'] == architecture)
-        driver_versions = [e['driver_version'] for e in drivers]
-        return dict(gpu_repo=gpu_repo, driver_versions=driver_versions, available=len(driver_versions) > 0)
-    except FileNotFoundError:
-        print('NNO GPU driver check: skopeo not available, skipping', file=sys.stderr)
-        return dict(gpu_repo=gpu_repo, driver_versions=[], available=None)
-    except (OSError, ValueError) as error:
-        print(f'NNO GPU driver check failed: {error}', file=sys.stderr)
-        return dict(gpu_repo=gpu_repo, driver_versions=[], available=False, error=str(error))
+    _, drivers = _gpu.find_gpu_drivers(
+        gpu_repo, str(auth_file),
+        accept=lambda entry: entry['kernel'] == kernel_version and entry['arch'] == architecture)
+    driver_versions = [entry['driver_version'] for entry in drivers]
+    return dict(gpu_repo=gpu_repo, driver_versions=driver_versions, available=bool(driver_versions))
+
+
+def _get_driver_alerts():
+    """Lazy import of driver alerting.
+
+    Requires PYTHONPATH to include scripts/gpu. Only called when
+    --check-gpu-driver is enabled.
+    """
+    import driver_alerts
+    return driver_alerts
 
 
 def write_json(path, value):
@@ -466,13 +469,10 @@ def main():
                 result['gpu_driver_versions'] = gpu_check['driver_versions']
                 ocp_minor = '.'.join(release['version'].split('.')[:2])
                 timestamp = datetime.now(timezone.utc).isoformat()
-                if gpu_check['available'] is None:
-                    # GPU check was skipped (e.g. skopeo not installed); proceed with OFED.
-                    result.update(outcome='selected', reason='one_new_compatible_image', selected=selected)
-                elif gpu_check['available']:
+                if gpu_check['available']:
                     print(f'NNO GPU driver check: found {gpu_check["driver_versions"]} '
                           f'for kernel {image["kernel"]}')
-                    _get_gpu_drivers().alert_driver_found(
+                    _get_driver_alerts().alert_driver_found(
                         args.github_token, args.gpu_alert_github_repo,
                         ocp_minor, args.architecture,
                         gpu_check['driver_versions'], timestamp)
@@ -480,7 +480,7 @@ def main():
                 else:
                     print(f'NNO GPU driver check: no drivers for kernel {image["kernel"]} '
                           f'in {gpu_check["gpu_repo"]}')
-                    _get_gpu_drivers().alert_missing_driver(
+                    _get_driver_alerts().alert_missing_driver(
                         args.github_token, args.gpu_alert_github_repo,
                         ocp_minor, args.architecture,
                         image['kernel'], gpu_check['gpu_repo'], timestamp)

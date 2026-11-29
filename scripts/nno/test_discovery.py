@@ -15,6 +15,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlparse
 
 import signed_images
+import ocp_release
 from test_validate_signed_request import IMAGE, KERNEL, REQUEST
 from test_verify_signed_step_result import signed_result
 
@@ -584,7 +585,7 @@ class DiscoveryTests(unittest.TestCase):
         data = dict(config=dict(architecture='amd64', os='linux'), digest=A, listDigest=C,
                     metadata=dict(version='4.22.0'),
                     references=dict(spec=dict(tags=[dict(name='driver-toolkit', **{'from': {'name': 'quay.io/toolkit@' + B}})])))
-        with patch.object(signed_images, 'command', return_value=json.dumps(data)):
+        with patch.object(ocp_release, 'command', return_value=json.dumps(data)):
             for reference in ['quay.io/release:4.22.0-multi', 'quay.io/release@' + C, 'registry:5000/release:4.22.0']:
                 info = signed_images.release_info(reference, 'amd64', 'auth')
                 repository = 'registry:5000/release' if reference.startswith('registry:') else 'quay.io/release'
@@ -592,7 +593,7 @@ class DiscoveryTests(unittest.TestCase):
                 self.assertEqual(info['index_digest'], C)
                 self.assertEqual(info['toolkit'], 'quay.io/toolkit@' + B)
         data['references']['spec']['tags'] = []
-        with patch.object(signed_images, 'command', return_value=json.dumps(data)), self.assertRaisesRegex(ValueError, 'default driver-toolkit'):
+        with patch.object(ocp_release, 'command', return_value=json.dumps(data)), self.assertRaisesRegex(ValueError, 'default driver-toolkit'):
             signed_images.release_info('quay.io/release:4.22.0', 'amd64', 'auth')
 
     def test_sequential_lookup_stops_at_newest_match_and_uses_matching_payload(self):
@@ -626,7 +627,7 @@ class DiscoveryTests(unittest.TestCase):
                 self.assertEqual(arguments, ['regctl', 'image', 'get-file', '--platform', 'linux/amd64',
                                               'quay.io/toolkit@' + A, '/etc/driver-toolkit-release.json'])
                 return json.dumps(dict(KERNEL_VERSION=KERNEL, RHEL_VERSION='9.8'))
-            with patch.object(signed_images, 'command', side_effect=command):
+            with patch.object(ocp_release, 'command', side_effect=command):
                 self.assertEqual(signed_images.toolkit_info('quay.io/toolkit@' + A, 'amd64', auth)['KERNEL_VERSION'], KERNEL)
             self.assertTrue(auth.exists())
             self.assertFalse(paths[0].exists())
@@ -667,7 +668,7 @@ class DiscoveryTests(unittest.TestCase):
 
     def test_complete_rpm_adapter_explicit_stream_architecture_and_validation(self):
         packages = {'kernel-core': '5.14.0-687.48.1.el9_8', 'redhat-release': '9.8-1.0.el9'}
-        with patch.object(signed_images, 'command', return_value=json.dumps(packages)) as command:
+        with patch.object(ocp_release, 'command', return_value=json.dumps(packages)) as command:
             info = signed_images.rpm_info('quay.io/release@' + A, 'rhel-coreos', 'amd64', 'auth')
             self.assertEqual(info, dict(kernels={KERNEL}, rhel_version='9.8'))
             arguments = command.call_args.args[0]
@@ -677,12 +678,12 @@ class DiscoveryTests(unittest.TestCase):
             cache = next(value.split('=', 1)[1] for value in arguments if value.startswith('--rpmdb-cache='))
             self.assertFalse(Path(cache).exists())
         packages['kernel-64k-core'] = packages['kernel-core']
-        with patch.object(signed_images, 'command', return_value=json.dumps(packages)):
+        with patch.object(ocp_release, 'command', return_value=json.dumps(packages)):
             self.assertIn('5.14.0-687.48.1.el9_8.aarch64_64k',
                           signed_images.rpm_info('payload', 'rhel-coreos', 'arm64', 'auth')['kernels'])
         for packages in [{'redhat-release': '9.8-1.0.el9'}, {'redhat-release': 'bad', 'kernel-core': 'value'},
                          {'redhat-release': '9.8-1.0.el9', 'kernel-core': 'invalid'}]:
-            with patch.object(signed_images, 'command', return_value=json.dumps(packages)), self.assertRaises(ValueError):
+            with patch.object(ocp_release, 'command', return_value=json.dumps(packages)), self.assertRaises(ValueError):
                 signed_images.rpm_info('payload', 'rhel-coreos', 'amd64', 'auth')
 
     def test_rhel10_uses_its_explicit_os_image_and_matching_payload_for_rpm(self):
