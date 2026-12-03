@@ -118,3 +118,47 @@ For Stage 3:
 - Avoid creating one issue per missing driver image.
 - Use one aggregate delayed-driver notification if maintainer notification is needed.
 - Keep workflow failure notifications separate from expected delay notifications.
+
+## New-session kickoff
+
+Use this prompt to continue the work in a fresh session:
+
+```text
+Please continue the NVIDIA-1772 staged implementation from the handoff file at
+.github/NVIDIA-1772-handoff.md.
+
+Start with Stage 1 only: create a small, focused PR from upstream/main that adds
+a signed-driver image filtering step to the current version-update workflow and
+invokes it only from the signed-driver workflow. Leave the regular workflow
+unchanged. Do not split the workflow into reusable building blocks in this PR,
+and do not migrate unrelated workflows or issue creation.
+
+For Stage 1:
+- A successful registry lookup with no matching driver tags is a normal
+  “not available” result, not an error.
+- Registry authentication, tool, OCP metadata, DTK metadata, and parsing
+  failures must fail the workflow.
+- Maintainers must be notified when the newest raw OCP patch is delayed because
+  no matching precompiled driver image exists.
+- Use one aggregate GitHub issue for delayed driver-image releases; do not
+  create one issue per missing image or per OCP patch.
+- Update the existing aggregate issue when the delayed set changes, and close it
+  when all expected images are available.
+- Keep workflow-failure notifications separate from expected delay
+  notifications.
+
+After Stage 1 is complete, stop and report the branch, commit, validation, and
+remaining unverified items. Do not start Stage 2 until I review Stage 1.
+
+Stage 2 will split the unified workflow into reusable building blocks and
+replace flag-based branching with explicit workflow composition. Stage 3 will
+clean up and reuse issue creation across other workflows.
+```
+
+## Current branch state
+
+- Exploratory PR: https://github.com/rh-ecosystem-edge/nvidia-ci/pull/893
+- Backup branch: `codex/nvidia-1772-work-backup`
+- Handoff file: `.github/NVIDIA-1772-handoff.md`
+- The exploratory PR is intentionally broad and should not be extended further.
+- Start Stage 1 from `upstream/main`, not from the exploratory PR branch.
