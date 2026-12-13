@@ -13,6 +13,12 @@ import requests
 from packaging.specifiers import InvalidSpecifier
 
 from gpu_operator_versions.settings import build_explicit_support_policies, build_support_policies
+from gpu_operator_versions.pipeline_state import (
+    EFFECTIVE_OCP_VERSIONS,
+    RAW_OCP_VERSIONS,
+    raw_state_path,
+    write_ocp_state,
+)
 from gpu_operator_versions.update_versions import (
     calculate_diffs,
     collect_config_warnings,
@@ -66,7 +72,7 @@ class TestLoadEffectiveOcpVersions(unittest.TestCase):
     def test_loads_effective_map(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "effective.json"
-            path.write_text(json.dumps({"4.22": "4.22.22"}))
+            write_ocp_state(path, EFFECTIVE_OCP_VERSIONS, {"4.22": "4.22.22"})
             self.assertEqual(load_effective_ocp_versions(str(path)), {"4.22": "4.22.22"})
 
     def test_rejects_non_object_map(self):
@@ -79,7 +85,11 @@ class TestLoadEffectiveOcpVersions(unittest.TestCase):
     def test_rejects_non_string_patch(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "effective.json"
-            path.write_text(json.dumps({"4.22": 22}))
+            path.write_text(json.dumps({
+                "schema_version": 1,
+                "state_type": EFFECTIVE_OCP_VERSIONS,
+                "ocp_versions": {"4.22": 22},
+            }))
             with self.assertRaisesRegex(ValueError, "map minor strings to patch strings"):
                 load_effective_ocp_versions(str(path))
 
@@ -612,7 +622,13 @@ class TestFilterNewGpuVersionsByCatalog(unittest.TestCase):
             version_file.write_text(json.dumps(old_versions))
             tests_file.write_text("")
             warnings_file.write_text("")
-            effective_file.write_text("{}")
+            effective_file = temp_path / "effective_ocp_versions.json"
+            write_ocp_state(effective_file, EFFECTIVE_OCP_VERSIONS, {})
+            write_ocp_state(
+                raw_state_path(effective_file),
+                RAW_OCP_VERSIONS,
+                {"4.12": "4.12.1", "4.14": "4.14.2"},
+            )
 
             settings = SimpleNamespace(
                 version_file_path=str(version_file),
@@ -637,9 +653,6 @@ class TestFilterNewGpuVersionsByCatalog(unittest.TestCase):
             ), patch(
                 "gpu_operator_versions.update_versions.get_operator_versions",
                 return_value={"25.1": "25.1.1"},
-            ), patch(
-                "gpu_operator_versions.update_versions.fetch_ocp_versions",
-                return_value={"4.12": "4.12.1", "4.14": "4.14.2"},
             ), patch(
                 "gpu_operator_versions.update_versions.fetch_gpu_operator_catalog_entries"
             ) as fetch_catalog:
@@ -666,7 +679,9 @@ class TestFilterNewGpuVersionsByCatalog(unittest.TestCase):
             version_file.write_text(json.dumps(old_versions))
             tests_file.write_text("stale command\n")
             warnings_file.write_text("stale warning\n")
-            effective_file.write_text("{}")
+            effective_file = temp_path / "effective_ocp_versions.json"
+            write_ocp_state(effective_file, EFFECTIVE_OCP_VERSIONS, {})
+            write_ocp_state(raw_state_path(effective_file), RAW_OCP_VERSIONS, {})
 
             settings = SimpleNamespace(
                 version_file_path=str(version_file),
@@ -691,9 +706,6 @@ class TestFilterNewGpuVersionsByCatalog(unittest.TestCase):
             ), patch(
                 "gpu_operator_versions.update_versions.get_operator_versions",
                 return_value={"25.1": "25.1.1"},
-            ), patch(
-                "gpu_operator_versions.update_versions.fetch_ocp_versions",
-                return_value={},
             ), patch(
                 "gpu_operator_versions.update_versions.fetch_gpu_operator_catalog_entries"
             ) as fetch_catalog:
@@ -1032,7 +1044,13 @@ class TestMain(unittest.TestCase):
             version_file.write_text(json.dumps(old_versions))
             tests_file.write_text("stale command\n")
             warnings_file.write_text("")
-            effective_file.write_text(json.dumps({"4.12": "4.12.1"}))
+            effective_file = temp_path / "effective_ocp_versions.json"
+            write_ocp_state(effective_file, EFFECTIVE_OCP_VERSIONS, {"4.12": "4.12.1"})
+            write_ocp_state(
+                raw_state_path(effective_file),
+                RAW_OCP_VERSIONS,
+                {"4.12": "4.12.1", "4.14": "4.14.2"},
+            )
 
             settings = SimpleNamespace(
                 version_file_path=str(version_file),
@@ -1057,9 +1075,6 @@ class TestMain(unittest.TestCase):
             ), patch(
                 "gpu_operator_versions.update_versions.get_operator_versions",
                 return_value={"25.1": "25.1.1"},
-            ), patch(
-                "gpu_operator_versions.update_versions.fetch_ocp_versions",
-                return_value={"4.12": "4.12.1", "4.14": "4.14.2"},
             ):
                 main()
 

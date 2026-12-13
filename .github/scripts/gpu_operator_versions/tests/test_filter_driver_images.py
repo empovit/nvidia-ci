@@ -6,6 +6,11 @@ from pathlib import Path
 from unittest.mock import patch
 
 from gpu_operator_versions.filter_driver_images import main, project_ocp_versions
+from gpu_operator_versions.pipeline_state import raw_state_path
+
+
+def load_json(path):
+    return json.loads(path.read_text())
 
 
 def availability(available):
@@ -77,6 +82,7 @@ class FilterDriverImagesTests(unittest.TestCase):
             root = Path(directory)
             settings_file = root / "settings.json"
             effective_file = root / "effective.json"
+            raw_file = raw_state_path(effective_file)
             delayed_file = root / "delayed.json"
             settings_file.write_text(json.dumps({
                 "openshift_support": {
@@ -116,8 +122,19 @@ class FilterDriverImagesTests(unittest.TestCase):
             ) as find_drivers:
                 main()
 
-            self.assertEqual(json.loads(effective_file.read_text()), raw_versions)
-            self.assertEqual(json.loads(delayed_file.read_text())["delayed"], [])
+            self.assertEqual(load_json(raw_file), {
+                "schema_version": 1,
+                "state_type": "raw-ocp-versions",
+                "ocp_versions": raw_versions,
+            })
+            self.assertEqual(load_json(effective_file), {
+                "schema_version": 1,
+                "state_type": "effective-ocp-versions",
+                "ocp_versions": raw_versions,
+            })
+            delayed = load_json(delayed_file)
+            self.assertEqual(delayed["state_type"], "delayed-driver-images")
+            self.assertEqual(delayed["delayed"], [])
             self.assertEqual(find_drivers.call_count, 2)
 
 

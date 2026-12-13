@@ -17,6 +17,12 @@ from gpu_operator_versions.settings import (
 from gpu_operator_versions.openshift import fetch_ocp_versions
 from gpu_operator_versions.version_utils import get_latest_versions, get_earliest_versions
 from gpu_operator_versions.nvidia_gpu_operator import get_operator_versions, get_sha
+from gpu_operator_versions.pipeline_state import (
+    EFFECTIVE_OCP_VERSIONS,
+    RAW_OCP_VERSIONS,
+    load_ocp_state,
+    raw_state_path,
+)
 from gpu_operator_versions.catalog_checker import (
     fetch_gpu_operator_catalog_entries,
     is_available_in_catalog_entries
@@ -40,15 +46,8 @@ def save_tests_commands(tests_commands: set, file_path: str):
 
 
 def load_effective_ocp_versions(path: str) -> dict[str, str]:
-    """Load and validate the OCP map produced by signed-driver filtering."""
-    with open(path, encoding="utf-8") as stream:
-        value = json.load(stream)
-
-    if not isinstance(value, dict):
-        raise ValueError(f"effective OCP versions must be an object: {path}")
-    if not all(isinstance(key, str) and isinstance(patch, str) for key, patch in value.items()):
-        raise ValueError(f"effective OCP versions must map minor strings to patch strings: {path}")
-    return value
+    """Load the selected OCP state produced by signed-driver filtering."""
+    return load_ocp_state(path, EFFECTIVE_OCP_VERSIONS)
 
 
 def save_config_warnings(config_warnings: list[str], file_path: str):
@@ -443,12 +442,12 @@ def main():
     settings = Settings()
     sha = get_sha(settings)
     gpu_versions = get_operator_versions(settings)
-    raw_ocp_versions = fetch_ocp_versions(settings)
 
     if os.getenv("ENABLE_DRIVER_FILTERING", "false").lower() == "true":
         effective_path = os.getenv("EFFECTIVE_OCP_VERSIONS_FILE")
         if not effective_path:
             raise ValueError("EFFECTIVE_OCP_VERSIONS_FILE must be specified")
+        raw_ocp_versions = load_ocp_state(raw_state_path(effective_path), RAW_OCP_VERSIONS)
         effective_ocp_versions = load_effective_ocp_versions(effective_path)
         unknown_minors = sorted(set(effective_ocp_versions) - set(raw_ocp_versions))
         if unknown_minors:
@@ -473,6 +472,7 @@ def main():
             save_tests_commands(set(), settings.tests_to_trigger_file_path)
             return
     else:
+        raw_ocp_versions = fetch_ocp_versions(settings)
         ocp_versions = raw_ocp_versions
 
     # Version tracking exists to decide which tests to trigger. Only the latest

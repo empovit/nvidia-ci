@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 from collections.abc import Callable
 from pathlib import Path
@@ -11,6 +10,14 @@ from typing import Any
 from common.utils import logger
 from gpu_operator_versions.driver_images import check_driver_availability
 from gpu_operator_versions.openshift import fetch_ocp_versions
+from gpu_operator_versions.pipeline_state import (
+    EFFECTIVE_OCP_VERSIONS,
+    RAW_OCP_VERSIONS,
+    load_ocp_state,
+    raw_state_path,
+    write_delayed_state,
+    write_ocp_state,
+)
 from gpu_operator_versions.settings import Settings
 
 AvailabilityChecker = Callable[[str, str], dict[str, Any]]
@@ -53,13 +60,11 @@ def project_ocp_versions(
     return effective, delayed
 
 
-def _write_json(path: Path, value: Any) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    with temporary.open("w", encoding="utf-8") as stream:
-        json.dump(value, stream, indent=2)
-        stream.write("\n")
-    temporary.replace(path)
+def detect_raw_ocp_versions(settings: Settings, path: Path) -> dict[str, str]:
+    """Fetch the latest raw OCP map and persist it as pipeline state."""
+    raw_ocp_versions = fetch_ocp_versions(settings)
+    write_ocp_state(path, RAW_OCP_VERSIONS, raw_ocp_versions)
+    return raw_ocp_versions
 
 
 def main() -> None:
@@ -72,17 +77,16 @@ def main() -> None:
     architecture = os.environ.get("GPU_DRIVER_ARCHITECTURE", "amd64")
 
     settings = Settings()
-    raw_ocp_versions = fetch_ocp_versions(settings)
+    raw_path = raw_state_path(effective_path)
+    detect_raw_ocp_versions(settings, raw_path)
+    raw_ocp_versions = load_ocp_state(raw_path, RAW_OCP_VERSIONS)
     effective, delayed = project_ocp_versions(
         raw_ocp_versions,
         architecture,
     )
 
-    _write_json(effective_path, effective)
-    _write_json(delayed_path, {
-        "architecture": architecture,
-        "delayed": delayed,
-    })
+    write_ocp_state(effective_path, EFFECTIVE_OCP_VERSIONS, effective)
+    write_delayed_state(delayed_path, architecture, delayed)
     logger.info(
         "Signed OCP projection: %d raw minor(s), %d effective minor(s), "
         "%d delayed raw patch(es)",
