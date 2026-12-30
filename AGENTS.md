@@ -17,6 +17,58 @@ AI agents must give every commit subject and pull-request title one of these pre
 
 Dependabot and `github-actions` bot users are exempt from this rule.
 
+## Test scenario design and change quality
+
+Ginkgo suites are the current execution and reporting layer. Keep each selected
+scenario runnable from its stated prerequisites: a dependent `It` must not rely
+on another `It` having run unless the prerequisite is an explicit, verified
+external setup. Use labels and `TEST_FEATURES` to select scenarios, not to
+decide resource ownership or whether a scenario step should execute.
+
+When adding or changing test automation:
+
+- Compose a scenario from reusable operations with explicit input, output, and
+  failure contracts. Keep creation, readiness, verification, and teardown
+  distinct when they are meaningful; do not require every block to implement
+  all four phases. A failed required phase stops that scenario. Cleanup still
+  runs for resources already created.
+- Keep verification criteria with the block that understands the resource.
+  Return errors that identify the operation and relevant object, observed state,
+  and cause where available;
+  use Ginkgo `By` and Gomega assertions at the scenario boundary to report and
+  stop on failure. If an existing assertion remains in a helper, use
+  `GinkgoHelper` or an appropriate Gomega offset and check its reported failure
+  location. Do not bury the only assertion in a log line.
+- Track which resources the scenario created and which it borrowed. Register
+  cleanup as soon as a resource is owned, including partial setup, and preserve
+  the primary failure if cleanup also fails. Make reuse and teardown policy
+  explicit in scenario inputs; a disposable cluster may retain an operator.
+  Never remove a borrowed operator merely because a scenario has ended.
+- Parse environment variables and CLI flags at the suite boundary into
+  validated, typed, block-specific options. Pass those options to blocks.
+  Do not introduce generic env names shared by unrelated blocks or new hidden
+  reads from reusable packages. A refactoring phase may change external names,
+  defaults, labels, or feature selection: update the scenario, runner, affected
+  Prow source and generated jobs, direct callers, and relevant checks together.
+  Remove retired env vars and code paths in that cutover; do not keep
+  compatibility aliases unless explicitly required.
+- Reuse existing resource builders and `internal/deploy.InstallOperator` or
+  `internal/testworkloads` where their contracts fit. Apply SOLID and DRY to
+  concrete duplication and coupling; add an interface or design pattern only
+  when it has a real caller, variant, or test seam.
+
+Before proposing a PR that changes a suite, its blocks, or its parameters,
+review the affected `TEST_FEATURES`/`TEST_LABELS` selections, prerequisite
+behavior, failure diagnostics, and cleanup behavior (success, partial setup,
+failure, reuse, and retained operator). Report the focused checks run and any
+cluster behavior left unverified. Inspect the companion CI configuration when
+selectors, commands, or jobs may change, following the companion repository
+rules above. Prepare both sides of a cross-repository cutover before treating
+the phase as complete. Use [nvidia-ci-change-review](.agents/skills/nvidia-ci-change-review/SKILL.md)
+for the review and [nvidia-ci-scenario-refactor](.agents/skills/nvidia-ci-scenario-refactor/SKILL.md)
+when extracting or composing scenarios. The staged approach is in
+[docs/scenario-refactoring-plan.md](docs/scenario-refactoring-plan.md).
+
 ## Companion CI repository
 
 The Prow jobs that run this repository live in the separate upstream repository [`openshift/release`](https://github.com/openshift/release). Use the companion repository when work may affect test suite names, labels, commands, dependencies, `TEST_FEATURES`, `TEST_LABELS`, Ginkgo labels, `scripts/test-runner.sh`, `make run-tests`, test images, OpenShift versions, branch variants, job scheduling, Prow, ci-operator, presubmits, or periodics.
